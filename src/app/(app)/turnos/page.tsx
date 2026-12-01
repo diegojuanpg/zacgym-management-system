@@ -57,31 +57,39 @@ export default async function TurnosPage({ searchParams }: PageProps<"/turnos">)
       .overrideTypes<DiferenciaStock[]>(),
   ]);
 
-  // Todo lo que se contó en esos turnos, no solo lo que no cuadró: el detalle
-  // muestra cada producto de la apertura al cierre, incluso el que dio bien.
-  // Son ocho filas por turno, asi que entra sin recortar.
-  const { data: conteos } = await supabase
-    .from("turno_stock")
-    .select("turno_id, momento, contado, esperado, producto_id, productos(nombre)")
-    .in(
-      "turno_id",
-      // El abierto tambien: viene por otro lado y sin esto el detalle del turno
-      // en curso se quedaba sin stock que mostrar ni que corregir.
-      [...turnos.map((t) => t.id), ...(enCurso ? [enCurso.id] : [])],
-    )
-    .overrideTypes<ConteoStock[]>();
+  // El abierto tambien: viene por otro lado y sin esto el detalle del turno en
+  // curso se quedaba sin stock que mostrar ni que corregir.
+  const ids = [...turnos.map((t) => t.id), ...(enCurso ? [enCurso.id] : [])];
 
-  // Lo vendido de cada producto en cada turno, para que el detalle pueda
-  // mostrar 30 - 5 = 25 y no dos numeros sueltos.
-  const { data: vendidas } = await supabase
-    .from("ventas")
-    .select("turno_id, producto_id, cantidad")
-    .is("anulada_en", null)
-    .in(
-      "turno_id",
-      [...turnos.map((t) => t.id), ...(enCurso ? [enCurso.id] : [])],
-    )
-    .overrideTypes<{ turno_id: string; producto_id: string; cantidad: number }[]>();
+  // En tandas, como los turnos. Son unas 26 filas de conteo por turno: con 238
+  // turnos daban 6268 filas, PostgREST cortaba en 5000 sin avisar y los turnos
+  // mas nuevos se quedaban sin stock en el detalle. Las tandas piden un orden
+  // fijo, si no una fila puede caer en dos tandas o en ninguna.
+  const [conteos, vendidas] = await Promise.all([
+    // Todo lo que se contó en esos turnos, no solo lo que no cuadró: el detalle
+    // muestra cada producto de la apertura al cierre, incluso el que dio bien.
+    // El producto llega como objeto (cada conteo es de uno solo), pero el
+    // cliente no tiene los tipos de la base y lo infiere como lista.
+    traerTodo(
+      supabase
+        .from("turno_stock")
+        .select("turno_id, momento, contado, esperado, producto_id, productos(nombre)")
+        .in("turno_id", ids)
+        .order("turno_id")
+        .order("producto_id")
+        .order("momento"),
+    ).then((filas) => filas as unknown as ConteoStock[]),
+    // Lo vendido de cada producto en cada turno, para que el detalle pueda
+    // mostrar 30 - 5 = 25 y no dos numeros sueltos.
+    traerTodo<{ turno_id: string; producto_id: string; cantidad: number }>(
+      supabase
+        .from("ventas")
+        .select("turno_id, producto_id, cantidad")
+        .is("anulada_en", null)
+        .in("turno_id", ids)
+        .order("id"),
+    ),
+  ]);
 
   // El modal de carga es el del mostrador: necesita los mismos selectores.
   const [alumnos, { data: productos }, deudas] = await Promise.all([
@@ -114,8 +122,8 @@ export default async function TurnosPage({ searchParams }: PageProps<"/turnos">)
         cerrados={turnos}
         enCurso={enCurso ?? null}
         diferencias={diferencias ?? []}
-        conteos={conteos ?? []}
-        vendidas={vendidas ?? []}
+        conteos={conteos}
+        vendidas={vendidas}
         alumnos={alumnos}
         productos={productos ?? []}
         deudas={deudas.map((d) => ({
